@@ -17,18 +17,7 @@ npm install nucleo-matcher-napi
 ```
 
 Prebuilt binaries ship as `optionalDependencies`, one per triple. No compiler, no
-`node-gyp`, no postinstall script.
-
-|                  | glibc | musl |
-| ---------------- | ----- | ---- |
-| **linux-x64**    | ✅    | ✅   |
-| **linux-arm64**  | ✅    | —    |
-| **darwin-x64**   | ✅    |      |
-| **darwin-arm64** | ✅    |      |
-| **win32-x64**    | ✅    |      |
-| **win32-arm64**  | ✅    |      |
-
-Electron is covered by the same binaries — N-API is ABI-stable across Node and Electron, so
+`node-gyp`, no postinstall script. Electron is covered by the same binaries — N-API is ABI-stable across Node and Electron, so
 there is no separate `electron.napi.*` artifact.
 
 ## Usage
