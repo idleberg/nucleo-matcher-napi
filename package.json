@@ -15,7 +15,7 @@
   "author": "Jan T. Sott",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/idleberg/nucleo-napi.git"
+    "url": "git+https://github.com/idleberg/nucleo-matcher-napi.git"
   },
   "files": [
     "index.js",
