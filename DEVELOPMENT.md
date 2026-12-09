@@ -23,7 +23,6 @@ resolve identical dependencies on all of them.
 | ---------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `build`          | manual                 | `napi build --platform --release` — compiles the Rust crate into a `.node` binary for the current platform                                                                       |
 | `version`        | `npm version <semver>` | `napi version` — syncs the new version into every platform package under `packages/` (e.g. `nucleo-matcher-napi-darwin-arm64`) so their `package.json` versions stay in lockstep |
-| `prepublishOnly` | `npm publish`          | `napi prepublish -t npm` — rewrites `index.js` to load the correct platform binary from `optionalDependencies`                                                                   |
 | `artifacts`      | CI                     | `napi artifacts` — collects per-platform `.node` files from CI matrix jobs into the `packages/` directory tree                                                                   |
 
 ## Benchmarks

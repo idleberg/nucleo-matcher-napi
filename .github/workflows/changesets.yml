@@ -115,6 +115,4 @@ jobs:
       # index.js loads the root linux-x64-gnu .node that pnpm artifacts just wrote (same bytes as packages/), so this tests what ships
       - run: pnpm test
 
-      - run: pnpm prepublishOnly
-      # prepublish rewrites optionalDependencies from workspace:* to versions, so skip pnpm's lockfile check before the publish run
-      - run: pnpm --config.verify-deps-before-run=false changeset publish
+      - run: pnpm changeset publish
