@@ -188,7 +188,7 @@ describe("sync / async parity", () => {
   });
 });
 
-describe("invalid numeric options", () => {
+describe("invalid options", () => {
   const m = new NucleoMatcher(PATHS, { matchPaths: true });
   const calls = {
     matchIndexed: (o: object) => m.matchIndexed("parser", o),
@@ -200,17 +200,20 @@ describe("invalid numeric options", () => {
   it.each(
     Object.keys(calls).flatMap((method) =>
       [
-        ["maxResults", -1, /maxResults.*-1/],
-        ["maxResults", 1.5, /maxResults.*1\.5/],
-        ["threads", -1, /threads.*-1/],
-        ["threads", 1.5, /threads.*1\.5/],
-      ].map(([field, value, message]) => [method, field, value, message] as const),
+        [{ maxResults: -1 }, /maxResults.*-1/],
+        [{ maxResults: 1.5 }, /maxResults.*1\.5/],
+        [{ threads: -1 }, /threads.*-1/],
+        [{ threads: 1.5 }, /threads.*1\.5/],
+        [{ kind: "exact" }, /kind.*literal/],
+        [{ literal: false, kind: "exact" }, /kind.*literal/],
+        [{ kind: "bogus" }, /kind.*literal/],
+      ].map(([options, message]) => [method, JSON.stringify(options), options, message] as const),
     ),
-  )("%s rejects %s: %s and leaves the matcher usable", async (method, field, value, message) => {
+  )("%s rejects %s and leaves the matcher usable", async (method, _, options, message) => {
     const call = calls[method as keyof typeof calls];
     const before = await call({ maxResults: 3 });
 
-    await expect(async () => call({ [field as string]: value })).rejects.toThrow(message as RegExp);
+    await expect(async () => call(options as object)).rejects.toThrow(message as RegExp);
 
     expect(await call({ maxResults: 3 })).toEqual(before);
   });

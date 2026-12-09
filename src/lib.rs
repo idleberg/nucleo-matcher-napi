@@ -53,7 +53,7 @@ pub struct MatchOptions {
 	/// whitespace is part of the needle rather than an atom separator.
 	/// Default: false.
 	pub literal: Option<bool>,
-	/// Only meaningful with `literal: true`.
+	/// Requires `literal: true`; passing it without throws.
 	/// `"fuzzy"` | `"substring"` | `"prefix"` | `"postfix"` | `"exact"`.
 	/// Default: `"fuzzy"`.
 	pub kind: Option<String>,
@@ -167,8 +167,9 @@ impl Settings {
 	}
 
 	fn needle(&self, query: &str, options: Option<&MatchOptions>) -> Result<Needle> {
+		let kind = options.and_then(|o| o.kind.as_deref());
 		Ok(if options.and_then(|o| o.literal).unwrap_or(false) {
-			let kind = parse_kind(options.and_then(|o| o.kind.as_deref()))?;
+			let kind = parse_kind(kind)?;
 			// escape_whitespace = false: `\ ` stays a backslash and a space.
 			Needle::Lit(Atom::new(
 				query,
@@ -177,6 +178,11 @@ impl Settings {
 				kind,
 				false,
 			))
+		} else if let Some(kind) = kind {
+			return Err(Error::new(
+				Status::InvalidArg,
+				format!("kind requires literal: true, got kind {kind:?} without it"),
+			));
 		} else {
 			Needle::Pat(Pattern::parse(
 				query,
