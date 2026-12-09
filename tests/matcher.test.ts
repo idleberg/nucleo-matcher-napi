@@ -103,6 +103,15 @@ describe("query syntax", () => {
     expect(pick({ literal: true, kind: "postfix" })).toEqual([2]);
   });
 
+  it("substring matches at the very end of non-ASCII items", () => {
+    const items = ["éabc", "😀abc", "ä abc", "abcé", "ab"];
+    const m2 = new NucleoMatcher(items);
+    const pick = (q: string, o?: object) => [...m2.matchIndexed(q, o).indices].map((i) => items[i]);
+    for (const found of [pick("abc", { literal: true, kind: "substring" }), pick("'abc")]) {
+      expect(found.sort()).toEqual(["éabc", "😀abc", "ä abc", "abcé"].sort());
+    }
+  });
+
   it("matches everything on an empty query", () => {
     expect([...m.matchIndexed("").indices].length).toBe(PATHS.length);
   });
