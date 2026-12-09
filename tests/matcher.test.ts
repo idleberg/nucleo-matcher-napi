@@ -127,6 +127,44 @@ describe("sync / async parity", () => {
     const async = await m.matchIndexedAsync("parser", { threads: 8 });
     expect([...async.indices]).toEqual([...sync.indices]);
   });
+
+  it("caps a huge thread count at the core count", async () => {
+    // Uncapped, this spawns one OS thread per item and blows the test timeout.
+    const big = Array.from({ length: 200_000 }, (_, i) => `drivers/net/eth${i}/main.c`);
+    const m = new NucleoMatcher(big, { matchPaths: true });
+    const sync = m.matchIndexed("net main", { maxResults: 50 });
+    const async = await m.matchIndexedAsync("net main", { maxResults: 50, threads: 1e10 });
+    expect([...async.indices]).toEqual([...sync.indices]);
+    expect([...async.scores]).toEqual([...sync.scores]);
+  });
+});
+
+describe("invalid numeric options", () => {
+  const m = new NucleoMatcher(PATHS, { matchPaths: true });
+  const calls = {
+    matchIndexed: (o: object) => m.matchIndexed("parser", o),
+    matchIndexedAsync: (o: object) => m.matchIndexedAsync("parser", o),
+    matchItems: (o: object) => m.matchItems("parser", o),
+    score: (o: object) => m.score("parser", "src/lib/parser.ts", o),
+  };
+
+  it.each(
+    Object.keys(calls).flatMap((method) =>
+      [
+        ["maxResults", -1, /maxResults.*-1/],
+        ["maxResults", 1.5, /maxResults.*1\.5/],
+        ["threads", -1, /threads.*-1/],
+        ["threads", 1.5, /threads.*1\.5/],
+      ].map(([field, value, message]) => [method, field, value, message] as const),
+    ),
+  )("%s rejects %s: %s and leaves the matcher usable", async (method, field, value, message) => {
+    const call = calls[method as keyof typeof calls];
+    const before = await call({ maxResults: 3 });
+
+    await expect(async () => call({ [field as string]: value })).rejects.toThrow(message as RegExp);
+
+    expect(await call({ maxResults: 3 })).toEqual(before);
+  });
 });
 
 describe("matchItems", () => {

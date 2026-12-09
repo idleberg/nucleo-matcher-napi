@@ -40,11 +40,13 @@ pub struct MatcherOptions {
 #[napi(object)]
 pub struct MatchOptions {
 	/// Cap the result set to the top N by score. Uses `select_nth_unstable`,
-	/// so the tail is never sorted and never marshalled.
-	pub max_results: Option<u32>,
-	/// Threads to shard the haystack across. Async methods only. Defaults to
-	/// `availableParallelism()`. Ignored (and meaningless) for sync methods.
-	pub threads: Option<u32>,
+	/// so the tail is never sorted and never marshalled. Must be a
+	/// non-negative integer.
+	pub max_results: Option<f64>,
+	/// Threads to shard the haystack across. Async methods only. Defaults to,
+	/// and is capped at, `availableParallelism()`. Must be a non-negative
+	/// integer. Ignored (and meaningless) for sync methods.
+	pub threads: Option<f64>,
 	/// Treat the query as one literal needle: no `^`/`$`/`'`/`!` syntax, and
 	/// whitespace is part of the needle rather than an atom separator.
 	/// Default: false.
@@ -130,6 +132,14 @@ impl Settings {
 		})
 	}
 
+	fn prepare(&self, query: &str, options: Option<&MatchOptions>) -> Result<Prepared> {
+		Ok(Prepared {
+			needle: self.needle(query, options)?,
+			max_results: count("maxResults", options.and_then(|o| o.max_results))?,
+			threads: count("threads", options.and_then(|o| o.threads))?,
+		})
+	}
+
 	fn needle(&self, query: &str, options: Option<&MatchOptions>) -> Result<Needle> {
 		Ok(if options.and_then(|o| o.literal).unwrap_or(false) {
 			let kind = parse_kind(options.and_then(|o| o.kind.as_deref()))?;
@@ -149,6 +159,32 @@ impl Settings {
 			))
 		})
 	}
+}
+
+/// Validate a numeric option. Typed as `u32`, napi would wrap `-1` to
+/// 4294967295 and truncate `1.5` to 1 without a word. Values past `u32::MAX`
+/// saturate (`as` casts do), which is what a cap means anyway.
+fn count(field: &str, value: Option<f64>) -> Result<Option<u32>> {
+	value
+		.map(|n| {
+			// NaN and ±Infinity fail here too: their `fract()` is NaN.
+			if n >= 0.0 && n.fract() == 0.0 {
+				Ok(n as u32)
+			} else {
+				Err(Error::new(
+					Status::InvalidArg,
+					format!("{field} must be a non-negative integer, got {n}"),
+				))
+			}
+		})
+		.transpose()
+}
+
+/// A query ready to run: the needle plus the validated numeric options.
+struct Prepared {
+	needle: Needle,
+	max_results: Option<u32>,
+	threads: Option<u32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -331,10 +367,9 @@ pub struct NucleoMatcher {
 impl NucleoMatcher {
 	/// Sync path: build the needle, then rank on the JS thread with the reused matcher.
 	fn ranked(&mut self, query: &str, options: Option<&MatchOptions>) -> Result<(Needle, Hits)> {
-		let needle = self.settings.needle(query, options)?;
-		let max = options.and_then(|o| o.max_results);
-		let hits = rank(&self.items, &needle, &mut self.matcher, 1, max);
-		Ok((needle, hits))
+		let q = self.settings.prepare(query, options)?;
+		let hits = rank(&self.items, &q.needle, &mut self.matcher, 1, q.max_results);
+		Ok((q.needle, hits))
 	}
 }
 
@@ -394,18 +429,18 @@ impl NucleoMatcher {
 		query: String,
 		options: Option<MatchOptions>,
 	) -> Result<AsyncTask<MatchTask>> {
-		let needle = self.settings.needle(&query, options.as_ref())?;
-		let threads = options
-			.as_ref()
-			.and_then(|o| o.threads)
-			.map(|t| t as usize)
-			.unwrap_or(self.default_threads)
-			.max(1);
+		let q = self.settings.prepare(&query, options.as_ref())?;
+		// More threads than cores only adds spawn cost, and each one is a chance
+		// for the OS to refuse and abort the process (`panic = "abort"`).
+		let threads = q
+			.threads
+			.map_or(self.default_threads, |t| t as usize)
+			.clamp(1, self.default_threads);
 		Ok(AsyncTask::new(MatchTask {
 			items: Arc::clone(&self.items),
-			needle,
+			needle: q.needle,
 			config: self.settings.config.clone(),
-			max_results: options.and_then(|o| o.max_results),
+			max_results: q.max_results,
 			threads,
 		}))
 	}
@@ -453,7 +488,7 @@ impl NucleoMatcher {
 		haystack: String,
 		options: Option<MatchOptions>,
 	) -> Result<Option<u32>> {
-		let needle = self.settings.needle(&query, options.as_ref())?;
+		let needle = self.settings.prepare(&query, options.as_ref())?.needle;
 		let hs: Utf32String = haystack.as_str().into();
 		Ok(needle.score(hs.slice(..), &mut self.matcher))
 	}
