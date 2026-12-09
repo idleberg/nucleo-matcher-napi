@@ -23,7 +23,7 @@ use std::thread;
 // ---------------------------------------------------------------------------
 
 #[napi(object)]
-#[derive(Clone)]
+#[derive(Default)]
 pub struct MatcherOptions {
 	/// Treat `/` and `\` as word boundaries. Equivalent to zadeh's
 	/// `usePathScoring`. Default: false.
@@ -38,7 +38,6 @@ pub struct MatcherOptions {
 }
 
 #[napi(object)]
-#[derive(Clone)]
 pub struct MatchOptions {
 	/// Cap the result set to the top N by score. Uses `select_nth_unstable`,
 	/// so the tail is never sorted and never marshalled.
@@ -62,6 +61,15 @@ pub struct IndexedMatchResult {
 	pub scores: Uint32Array,
 }
 
+impl From<Hits> for IndexedMatchResult {
+	fn from(hits: Hits) -> Self {
+		IndexedMatchResult {
+			indices: Uint32Array::new(hits.iter().map(|h| h.0).collect()),
+			scores: Uint32Array::new(hits.iter().map(|h| h.1).collect()),
+		}
+	}
+}
+
 #[napi(object)]
 pub struct MatchedItem {
 	pub item: String,
@@ -74,7 +82,6 @@ pub struct MatchedItem {
 // config plumbing
 // ---------------------------------------------------------------------------
 
-#[derive(Clone)]
 struct Settings {
 	case_matching: CaseMatching,
 	normalization: Normalization,
@@ -110,12 +117,7 @@ fn parse_norm(s: Option<&str>) -> Result<Normalization> {
 
 impl Settings {
 	fn from_options(o: Option<MatcherOptions>) -> Result<Self> {
-		let o = o.unwrap_or(MatcherOptions {
-			match_paths: None,
-			prefer_prefix: None,
-			case_matching: None,
-			normalization: None,
-		});
+		let o = o.unwrap_or_default();
 		let mut config = Config::DEFAULT;
 		if o.match_paths.unwrap_or(false) {
 			config = config.match_paths();
@@ -125,6 +127,26 @@ impl Settings {
 			case_matching: parse_case(o.case_matching.as_deref())?,
 			normalization: parse_norm(o.normalization.as_deref())?,
 			config,
+		})
+	}
+
+	fn needle(&self, query: &str, options: Option<&MatchOptions>) -> Result<Needle> {
+		Ok(if options.and_then(|o| o.literal).unwrap_or(false) {
+			let kind = parse_kind(options.and_then(|o| o.kind.as_deref()))?;
+			// escape_whitespace = true: the query is one atom, spaces and all.
+			Needle::Lit(Atom::new(
+				query,
+				self.case_matching,
+				self.normalization,
+				kind,
+				true,
+			))
+		} else {
+			Needle::Pat(Pattern::parse(
+				query,
+				self.case_matching,
+				self.normalization,
+			))
 		})
 	}
 }
@@ -156,14 +178,16 @@ impl Needle {
 		}
 	}
 
-	fn indices(&self, haystack: nucleo_matcher::Utf32Str<'_>, m: &mut Matcher, out: &mut Vec<u32>) {
+	/// Appends matched char offsets to `out`; returns the score like `score`.
+	fn indices(
+		&self,
+		haystack: nucleo_matcher::Utf32Str<'_>,
+		m: &mut Matcher,
+		out: &mut Vec<u32>,
+	) -> Option<u32> {
 		match self {
-			Needle::Pat(p) => {
-				p.indices(haystack, m, out);
-			}
-			Needle::Lit(a) => {
-				a.indices(haystack, m, out);
-			}
+			Needle::Pat(p) => p.indices(haystack, m, out),
+			Needle::Lit(a) => a.indices(haystack, m, out).map(u32::from),
 		}
 	}
 }
@@ -182,33 +206,6 @@ fn parse_kind(s: Option<&str>) -> Result<AtomKind> {
       ))
     }
   })
-}
-
-impl Settings {
-	fn pattern(&self, query: &str) -> Needle {
-		Needle::Pat(Pattern::parse(
-			query,
-			self.case_matching,
-			self.normalization,
-		))
-	}
-	fn literal(&self, query: &str, kind: AtomKind) -> Needle {
-		// escape_whitespace = true: the query is one atom, spaces and all.
-		Needle::Lit(Atom::new(
-			query,
-			self.case_matching,
-			self.normalization,
-			kind,
-			true,
-		))
-	}
-	fn needle(&self, query: &str, options: Option<&MatchOptions>) -> Result<Needle> {
-		if options.and_then(|o| o.literal).unwrap_or(false) {
-			Ok(self.literal(query, parse_kind(options.and_then(|o| o.kind.as_deref()))?))
-		} else {
-			Ok(self.pattern(query))
-		}
-	}
 }
 
 /// Descending score, ties broken by ascending haystack index.
@@ -246,16 +243,25 @@ fn score_range(items: &[Utf32String], needle: &Needle, matcher: &mut Matcher, ba
 		.collect()
 }
 
-fn score_parallel(
-	items: &Arc<Vec<Utf32String>>,
+/// Score the haystack and cap at `max_results`, for every multi-result match
+/// method (sync via `ranked`, async via `MatchTask`). `threads > 1` shards
+/// large haystacks across OS threads.
+fn rank(
+	items: &[Utf32String],
 	needle: &Needle,
-	cfg: &Config,
+	matcher: &mut Matcher,
 	threads: usize,
+	max_results: Option<u32>,
 ) -> Hits {
-	if threads <= 1 || items.len() < 4096 {
-		let mut m = Matcher::new(cfg.clone());
-		return score_range(items, needle, &mut m, 0);
-	}
+	let hits = if threads <= 1 || items.len() < 4096 {
+		score_range(items, needle, matcher, 0)
+	} else {
+		score_sharded(items, needle, &matcher.config, threads)
+	};
+	truncate_and_sort(hits, max_results)
+}
+
+fn score_sharded(items: &[Utf32String], needle: &Needle, cfg: &Config, threads: usize) -> Hits {
 	let chunk = items.len().div_ceil(threads);
 	thread::scope(|s| {
 		let handles: Vec<_> = items
@@ -294,15 +300,18 @@ impl Task for MatchTask {
 	type JsValue = IndexedMatchResult;
 
 	fn compute(&mut self) -> Result<Self::Output> {
-		let hits = score_parallel(&self.items, &self.needle, &self.config, self.threads);
-		Ok(truncate_and_sort(hits, self.max_results))
+		let mut m = Matcher::new(self.config.clone());
+		Ok(rank(
+			&self.items,
+			&self.needle,
+			&mut m,
+			self.threads,
+			self.max_results,
+		))
 	}
 
 	fn resolve(&mut self, _env: Env, hits: Self::Output) -> Result<Self::JsValue> {
-		Ok(IndexedMatchResult {
-			indices: Uint32Array::new(hits.iter().map(|h| h.0).collect()),
-			scores: Uint32Array::new(hits.iter().map(|h| h.1).collect()),
-		})
+		Ok(hits.into())
 	}
 }
 
@@ -317,6 +326,16 @@ pub struct NucleoMatcher {
 	matcher: Matcher,
 	settings: Settings,
 	default_threads: usize,
+}
+
+impl NucleoMatcher {
+	/// Sync path: build the needle, then rank on the JS thread with the reused matcher.
+	fn ranked(&mut self, query: &str, options: Option<&MatchOptions>) -> Result<(Needle, Hits)> {
+		let needle = self.settings.needle(query, options)?;
+		let max = options.and_then(|o| o.max_results);
+		let hits = rank(&self.items, &needle, &mut self.matcher, 1, max);
+		Ok((needle, hits))
+	}
 }
 
 #[napi]
@@ -361,14 +380,7 @@ impl NucleoMatcher {
 		query: String,
 		options: Option<MatchOptions>,
 	) -> Result<IndexedMatchResult> {
-		let needle = self.settings.needle(&query, options.as_ref())?;
-		let max = options.and_then(|o| o.max_results);
-		let hits = score_range(&self.items, &needle, &mut self.matcher, 0);
-		let hits = truncate_and_sort(hits, max);
-		Ok(IndexedMatchResult {
-			indices: Uint32Array::new(hits.iter().map(|h| h.0).collect()),
-			scores: Uint32Array::new(hits.iter().map(|h| h.1).collect()),
-		})
+		Ok(self.ranked(&query, options.as_ref())?.1.into())
 	}
 
 	/// Asynchronous match, sharded across OS threads on libuv's pool. The JS
@@ -407,27 +419,22 @@ impl NucleoMatcher {
 		query: String,
 		options: Option<MatchOptions>,
 	) -> Result<Vec<MatchedItem>> {
-		let needle = self.settings.needle(&query, options.as_ref())?;
-		let max = options.and_then(|o| o.max_results);
-		let hits = score_range(&self.items, &needle, &mut self.matcher, 0);
-		let hits = truncate_and_sort(hits, max);
-
-		let mut buf: Vec<u32> = Vec::new();
+		let (needle, hits) = self.ranked(&query, options.as_ref())?;
 		Ok(hits
 			.into_iter()
 			.map(|(i, score)| {
-				buf.clear();
+				let mut indices = Vec::new();
 				needle.indices(
 					self.items[i as usize].slice(..),
 					&mut self.matcher,
-					&mut buf,
+					&mut indices,
 				);
-				buf.sort_unstable();
-				buf.dedup();
+				indices.sort_unstable();
+				indices.dedup();
 				MatchedItem {
 					item: self.raw[i as usize].clone(),
 					score,
-					indices: buf.clone(),
+					indices,
 				}
 			})
 			.collect())
