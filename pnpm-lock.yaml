@@ -58,8 +58,8 @@ importers:
         specifier: ^2.16.1
         version: 2.16.1
       nucleo-matcher-wasm:
-        specifier: ^0.4.1
-        version: 0.4.1
+        specifier: ^0.5.0
+        version: 0.5.0
       zadeh:
         specifier: ^3.0.0-beta.4
         version: 3.0.0-beta.4
@@ -1355,8 +1355,8 @@ packages:
     resolution: {integrity: sha512-LA4ZjwlnUblHVgq0oBF3Jl/6h/Nvs5fzBLwdEF4nuxnFdsfajde4WfxtJr3CaiH+F6ewcIB/q4jQ4UzPyid+CQ==}
     hasBin: true
 
-  nucleo-matcher-wasm@0.4.1:
-    resolution: {integrity: sha512-QDakYLR9jQre9IxU4IT//yGZorR9Z5B3h/GlNaRufqSSp+fKredNeXXkbCULO5O5s+l0vuLPWW+w+ZKVE17QLA==}
+  nucleo-matcher-wasm@0.5.0:
+    resolution: {integrity: sha512-UlaVf/jDce0nR2x7vk8xaVk2l7tZAPhPYqsb7t0ci5wOAB7osmAgDMhYqerRhnBZMTm5WBqsErNMsR63ygGVPQ==}
 
   obug@2.1.3:
     resolution: {integrity: sha512-9miFgM2OFba7hB+pRgvtV84pYTBaoTHohvmIgiRt6dRIzbwEOIaNaP+dIlGs2fNFoB0SeISs0Jz5WFVRid6Xyg==}
@@ -2800,7 +2800,7 @@ snapshots:
 
   node-gyp-build@4.8.4: {}
 
-  nucleo-matcher-wasm@0.4.1: {}
+  nucleo-matcher-wasm@0.5.0: {}
 
   obug@2.1.3: {}
 

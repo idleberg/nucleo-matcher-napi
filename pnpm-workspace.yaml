@@ -5,3 +5,6 @@ packages:
 
 allowBuilds:
   zadeh: true
+
+minimumReleaseAgeExclude:
+  - nucleo-matcher-wasm@0.5.0

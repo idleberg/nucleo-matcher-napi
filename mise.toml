@@ -1,6 +1,6 @@
 [tools]
 node = "24"
-rust = "latest"
+rust = { version = "1.99.1", components = "rustfmt,clippy" }
 lefthook = { version = "latest", postinstall = "lefthook install" }
 
 [tasks.build]

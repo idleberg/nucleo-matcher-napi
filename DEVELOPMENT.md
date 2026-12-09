@@ -9,10 +9,10 @@ pnpm test       # vitest
 pnpm bench      # clones a pinned kernel tree on first run, then benchmarks
 ```
 
-`rust-toolchain.toml` pins **1.90.0**, matching the toolchain the published
-`nucleo-matcher-wasm` artifact was built with, so the wasm/native comparison in the
-benchmarks is apples to apples. Older toolchains will fail on `unicode-segmentation`, which
-requires 1.85+.
+`mise.toml` pins Rust **1.99.1**, the same version `nucleo-matcher-wasm` pins in its own
+`mise.toml`, so the wasm/native comparison in the benchmarks is apples to apples. Build with
+mise active; plain `cargo` uses your default toolchain. Bump both repos together. Older
+toolchains will fail on `unicode-segmentation`, which requires 1.85+.
 
 Commit `Cargo.lock`. This crate produces binaries across seven triples; the CI matrix must
 resolve identical dependencies on all of them.
