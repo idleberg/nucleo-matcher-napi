@@ -19,37 +19,8 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "10.13"
 
 jobs:
-  # check:
-  #   name: check for changesets
-  #   runs-on: ubuntu-latest
-  #   outputs:
-  #     published: ${{ steps.changesets.outputs.published }}
-  #     hasChangesets: ${{ steps.changesets.outputs.hasChangesets }}
-  #   steps:
-  #     - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-
-  #     - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
-
-  #     - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-  #       with:
-  #         node-version: 22
-  #         cache: pnpm
-
-  #     - run: pnpm install
-
-  #     - name: Create release pull request
-  #       id: changesets
-  #       uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
-  #       with:
-  #         title: "chore: version packages"
-  #         commit: "chore: version packages"
-  #       env:
-  #         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
   build:
     name: build - ${{ matrix.settings.target }}
-    # needs: check
-    # if: needs.check.outputs.hasChangesets == 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -129,14 +100,17 @@ jobs:
           cache: pnpm
           registry-url: https://registry.npmjs.org
 
-      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm install --frozen-lockfile
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with: { path: artifacts }
 
       - run: pnpm artifacts
 
-      - run: pnpm prepublishOnly || true
+      # index.js loads the linux-x64-gnu binary that pnpm artifacts just put in packages/, so this tests what ships
+      - run: pnpm test
+
+      - run: pnpm prepublishOnly
       - run: pnpm changeset publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
