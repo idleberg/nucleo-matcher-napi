@@ -2,8 +2,9 @@
 //!
 //! Two execution models:
 //!   * sync (`matchIndexed`, `matchItems`, ...) — runs on the JS thread
-//!   * async (`matchIndexedAsync`) — shards the haystack across OS threads on
-//!     libuv's pool, so the event loop is never blocked
+//!   * async (`matchIndexedAsync`) — takes one libuv pool slot per query and
+//!     shards the haystack across its own threads, started for that query, so the
+//!     event loop is never blocked
 //!
 //! The haystack is interned as `Utf32String` once, in `setItems`/the constructor.
 //! Nothing but the pattern crosses the boundary per query, and results come back
@@ -443,11 +444,16 @@ impl NucleoMatcher {
 		Ok(self.ranked(&query, options.as_ref())?.1.into())
 	}
 
-	/// Asynchronous match, sharded across OS threads on libuv's pool. The JS
-	/// thread is free for the duration.
+	/// Asynchronous match. Takes one slot in libuv's pool and shards the
+	/// haystack across its own threads, started for this query. The JS thread
+	/// is free for the duration.
 	///
-	/// Note: libuv's pool defaults to 4 threads. Raise `UV_THREADPOOL_SIZE`
-	/// before requiring this module if you set `threads` above 4.
+	/// libuv's pool defaults to 4 threads, which limits only how many async
+	/// queries run at once. Raise `UV_THREADPOOL_SIZE` before requiring this
+	/// module only if you run more than 4 concurrently.
+	///
+	/// Indices refer to the haystack as it was at call time. If `setItems` runs
+	/// before the promise resolves, `itemAt` reads the new list: drop the result.
 	#[napi(ts_return_type = "Promise<IndexedMatchResult>")]
 	pub fn match_indexed_async(
 		&self,
