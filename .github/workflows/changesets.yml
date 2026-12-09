@@ -116,4 +116,5 @@ jobs:
       - run: pnpm test
 
       - run: pnpm prepublishOnly
-      - run: pnpm changeset publish
+      # prepublish rewrites optionalDependencies from workspace:* to versions, so skip pnpm's lockfile check before the publish run
+      - run: pnpm --config.verify-deps-before-run=false changeset publish
