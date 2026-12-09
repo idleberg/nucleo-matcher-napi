@@ -103,6 +103,46 @@ describe("query syntax", () => {
     expect(pick({ literal: true, kind: "postfix" })).toEqual([2]);
   });
 
+  describe("spaces are part of the literal needle", () => {
+    const items = ["foo", "bar", "foo bar", "foo bar baz", "bar foo", "foo\\ bar"];
+    const spaced = new NucleoMatcher(items);
+    const pick = (q: string, o: object = {}) =>
+      [...spaced.matchIndexed(q, { literal: true, ...o }).indices].map((i) => items[i]);
+
+    it("exact matches the whole text including the space", () => {
+      expect(pick("foo bar", { kind: "exact" })).toEqual(["foo bar"]);
+    });
+
+    it("prefix matches items that start with the whole text", () => {
+      expect(pick("foo bar", { kind: "prefix" }).sort()).toEqual(["foo bar", "foo bar baz"]);
+    });
+
+    it("fuzzy keeps the words in order", () => {
+      const found = pick("foo bar");
+      expect(found).toContain("foo bar");
+      expect(found).not.toContain("bar foo");
+    });
+
+    it("a backslash before a space is matched as is", () => {
+      expect(pick("foo\\ bar", { kind: "exact" })).toEqual(["foo\\ bar"]);
+    });
+
+    it("an empty query returns every item with score 0", () => {
+      const all = spaced.matchIndexed("", { literal: true, kind: "exact" });
+      expect([...all.indices]).toEqual([0, 1, 2, 3, 4, 5]);
+      expect([...all.scores]).toEqual([0, 0, 0, 0, 0, 0]);
+      expect([...spaced.matchIndexed("", { literal: true, kind: "exact", maxResults: 2 }).indices]).toEqual([0, 1]);
+    });
+
+    it("matchItems and matchIndexedAsync use the same needle", async () => {
+      const opts = { literal: true, kind: "exact" };
+      for (const q of ["foo bar", "foo\\ bar"]) {
+        expect(spaced.matchItems(q, opts).map((r) => r.item)).toEqual([q]);
+        expect([...(await spaced.matchIndexedAsync(q, opts)).indices].map((i) => items[i])).toEqual([q]);
+      }
+    });
+  });
+
   it("substring matches at the very end of non-ASCII items", () => {
     const items = ["éabc", "😀abc", "ä abc", "abcé", "ab"];
     const m2 = new NucleoMatcher(items);

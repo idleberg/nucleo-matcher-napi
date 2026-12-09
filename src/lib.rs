@@ -168,13 +168,13 @@ impl Settings {
 	fn needle(&self, query: &str, options: Option<&MatchOptions>) -> Result<Needle> {
 		Ok(if options.and_then(|o| o.literal).unwrap_or(false) {
 			let kind = parse_kind(options.and_then(|o| o.kind.as_deref()))?;
-			// escape_whitespace = true: the query is one atom, spaces and all.
+			// escape_whitespace = false: `\ ` stays a backslash and a space.
 			Needle::Lit(Atom::new(
 				query,
 				self.case_matching,
 				self.normalization,
 				kind,
-				true,
+				false,
 			))
 		} else {
 			Needle::Pat(Pattern::parse(

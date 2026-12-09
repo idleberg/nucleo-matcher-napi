@@ -55,8 +55,9 @@ By default the query is parsed with nucleo's fzf-like syntax:
 | `'exact`  | contiguous substring       |
 | `!test`   | must _not_ match           |
 
-Pass `{ literal: true }` to disable all of it and treat the query as one needle — spaces,
-carets, and bangs included. Combine with `{ kind: "prefix" | "substring" | "exact" | "postfix" }`
+Pass `{ literal: true }` to disable all of it and treat the query as one needle. Spaces are
+part of the needle and `\` is not an escape character, so `"foo bar"` is not split into two
+words. Combine with `{ kind: "prefix" | "substring" | "exact" | "postfix" }`
 for a non-fuzzy literal match.
 
 > [!NOTE]
