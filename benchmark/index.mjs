@@ -1,6 +1,6 @@
 // Orchestrator: spawns one child per (library, query), collects JSON, prints
 // a Markdown table. Libraries that are not installed are skipped, so this
-// works with `zadeh` and `nucleo-matcher-wasm` as optional devDependencies.
+// works with `zadeh` and `nucleo-matcher-wasm` as devDependencies.
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -148,7 +148,7 @@ Notes
   - p90/p10 spread is reported per-measurement in runner.mjs; check it before
     trusting any ratio. On a shared or single-core box, expect >1.4x spread.
   - zadeh and nucleo rank differently by design. Speed is not the whole story;
-    see tests/ranking.test.ts for a set-overlap check.
+    see "Ranking vs zadeh" in DEVELOPMENT.md for a set-overlap check.
   - Threaded results depend on UV_THREADPOOL_SIZE (default 4) and on
     availableParallelism(). One vCPU means no parallelism, and async will look
     slightly *slower* than sync due to task dispatch overhead.

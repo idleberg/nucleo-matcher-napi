@@ -227,8 +227,7 @@ type Hits = Vec<(u32, u32)>;
 
 /// A parsed query. `Pattern` honours fzf syntax (`^`, `$`, `'`, `!`, whitespace
 /// as an atom separator). `Atom` is a single literal needle — the whole query,
-/// spaces and metacharacters included. zadeh has no query syntax, so the compat
-/// layer uses `Atom`.
+/// spaces and metacharacters included.
 ///
 /// Note that string-escaping is *not* a substitute for this: nucleo only treats
 /// `^ $ ' !` as special at atom boundaries, so `a\^b` matches a literal
