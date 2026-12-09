@@ -41,6 +41,8 @@ matcher.matchItems("parser");
 // [{ item: "src/lib/parser.ts", score: 159, indices: [8, 9, 10, 11, 12, 13] }, ...]
 ```
 
+Indices are UTF-16 positions, so they work directly with JS string methods such as `item[i]` and `item.slice(i)`.
+
 ### Query syntax
 
 By default the query is parsed with nucleo's fzf-like syntax:

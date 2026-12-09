@@ -17,6 +17,7 @@ use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization, Patte
 use nucleo_matcher::{Config, Matcher, Utf32String};
 use std::sync::Arc;
 use std::thread;
+use unicode_segmentation::UnicodeSegmentation;
 
 // ---------------------------------------------------------------------------
 // options
@@ -76,8 +77,32 @@ impl From<Hits> for IndexedMatchResult {
 pub struct MatchedItem {
 	pub item: String,
 	pub score: u32,
-	/// Character offsets into `item`, ascending, deduplicated. For highlighting.
+	/// Matched character offsets into `item`, ascending, deduplicated. For
+	/// highlighting. Indices are UTF-16 positions, so they work directly with JS
+	/// string methods such as `item[i]` and `item.slice(i)`.
 	pub indices: Vec<u32>,
+}
+
+/// nucleo indexes an item by grapheme (`chars::graphemes`); JS indexes strings by
+/// UTF-16 unit. ASCII items without `\r\n` are stored byte for byte, so they pass
+/// through (mirrors nucleo's private `has_ascii_graphemes`).
+/// Relies on nucleo's default `unicode-segmentation` feature: without it nucleo
+/// indexes by `char` and these offsets are wrong.
+fn to_utf16_indices(item: &str, mut idxs: Vec<u32>) -> Vec<u32> {
+	if !item.is_ascii() || item.contains("\r\n") {
+		let starts: Vec<u32> = item
+			.graphemes(true)
+			.scan(0, |pos, g| {
+				let start = *pos;
+				*pos += g.encode_utf16().count() as u32;
+				Some(start)
+			})
+			.collect();
+		for i in &mut idxs {
+			*i = starts[*i as usize];
+		}
+	}
+	idxs
 }
 
 // ---------------------------------------------------------------------------
@@ -466,10 +491,11 @@ impl NucleoMatcher {
 				);
 				indices.sort_unstable();
 				indices.dedup();
+				let item = &self.raw[i as usize];
 				MatchedItem {
-					item: self.raw[i as usize].clone(),
+					indices: to_utf16_indices(item, indices),
+					item: item.clone(),
 					score,
-					indices,
 				}
 			})
 			.collect())

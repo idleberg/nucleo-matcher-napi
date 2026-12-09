@@ -186,6 +186,36 @@ describe("matchItems", () => {
     }
   });
 
+  describe("highlight indices are UTF-16 positions", () => {
+    const indicesOf = (item: string, needle: string) => {
+      const m2 = new NucleoMatcher([item]);
+      const pattern = m2.matchItems(needle);
+      const literal = m2.matchItems(needle, { literal: true });
+      expect(literal[0].indices).toEqual(pattern[0].indices);
+      return pattern[0].indices;
+    };
+
+    it("emoji (surrogate pair)", () => {
+      const indices = indicesOf("😀abc", "abc");
+      expect(indices).toEqual([2, 3, 4]);
+      expect("😀abc".slice(indices[0])).toBe("abc");
+    });
+
+    it("combining accent", () => {
+      expect(indicesOf("e\u0301x", "x")).toEqual([2]);
+    });
+
+    it("CRLF", () => {
+      expect(indicesOf("a\r\nb", "b")).toEqual(["a\r\nb".indexOf("b")]);
+      // Non-ASCII, so `\r\n` is one grapheme of two UTF-16 units.
+      expect(indicesOf("😀\r\nb", "b")).toEqual([4]);
+    });
+
+    it("ASCII items are unchanged", () => {
+      expect(indicesOf("xabc", "abc")).toEqual([1, 2, 3]);
+    });
+  });
+
   it("agrees with matchIndexed on items and scores", () => {
     const idx = m.matchIndexed("parser");
     const items = m.matchItems("parser");

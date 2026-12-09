@@ -213,6 +213,7 @@ dependencies = [
  "napi-build",
  "napi-derive",
  "nucleo-matcher",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -16,6 +16,7 @@ napi-derive = "3"
 # carries the fix from https://github.com/helix-editor/nucleo/pull/104.
 # Return to a crates.io release once one ships with it.
 nucleo-matcher = { git = "https://github.com/SebTardif/nucleo", rev = "3b4e47e422f7fafd9fd82549d9da17f9b1d27159" }
+unicode-segmentation = "1.10"
 
 [build-dependencies]
 napi-build = "2.3"
