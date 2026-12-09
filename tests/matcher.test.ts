@@ -103,6 +103,55 @@ describe("query syntax", () => {
     expect(pick({ literal: true, kind: "postfix" })).toEqual([2]);
   });
 
+  describe("spaces are part of the literal needle", () => {
+    const items = ["foo", "bar", "foo bar", "foo bar baz", "bar foo", "foo\\ bar"];
+    const spaced = new NucleoMatcher(items);
+    const pick = (q: string, o: object = {}) =>
+      [...spaced.matchIndexed(q, { literal: true, ...o }).indices].map((i) => items[i]);
+
+    it("exact matches the whole text including the space", () => {
+      expect(pick("foo bar", { kind: "exact" })).toEqual(["foo bar"]);
+    });
+
+    it("prefix matches items that start with the whole text", () => {
+      expect(pick("foo bar", { kind: "prefix" }).sort()).toEqual(["foo bar", "foo bar baz"]);
+    });
+
+    it("fuzzy keeps the words in order", () => {
+      const found = pick("foo bar");
+      expect(found).toContain("foo bar");
+      expect(found).not.toContain("bar foo");
+    });
+
+    it("a backslash before a space is matched as is", () => {
+      expect(pick("foo\\ bar", { kind: "exact" })).toEqual(["foo\\ bar"]);
+    });
+
+    it("an empty query returns every item with score 0", () => {
+      const all = spaced.matchIndexed("", { literal: true, kind: "exact" });
+      expect([...all.indices]).toEqual([0, 1, 2, 3, 4, 5]);
+      expect([...all.scores]).toEqual([0, 0, 0, 0, 0, 0]);
+      expect([...spaced.matchIndexed("", { literal: true, kind: "exact", maxResults: 2 }).indices]).toEqual([0, 1]);
+    });
+
+    it("matchItems and matchIndexedAsync use the same needle", async () => {
+      const opts = { literal: true, kind: "exact" };
+      for (const q of ["foo bar", "foo\\ bar"]) {
+        expect(spaced.matchItems(q, opts).map((r) => r.item)).toEqual([q]);
+        expect([...(await spaced.matchIndexedAsync(q, opts)).indices].map((i) => items[i])).toEqual([q]);
+      }
+    });
+  });
+
+  it("substring matches at the very end of non-ASCII items", () => {
+    const items = ["éabc", "😀abc", "ä abc", "abcé", "ab"];
+    const m2 = new NucleoMatcher(items);
+    const pick = (q: string, o?: object) => [...m2.matchIndexed(q, o).indices].map((i) => items[i]);
+    for (const found of [pick("abc", { literal: true, kind: "substring" }), pick("'abc")]) {
+      expect(found.sort()).toEqual(["éabc", "😀abc", "ä abc", "abcé"].sort());
+    }
+  });
+
   it("matches everything on an empty query", () => {
     expect([...m.matchIndexed("").indices].length).toBe(PATHS.length);
   });
@@ -127,6 +176,47 @@ describe("sync / async parity", () => {
     const async = await m.matchIndexedAsync("parser", { threads: 8 });
     expect([...async.indices]).toEqual([...sync.indices]);
   });
+
+  it("caps a huge thread count at the core count", async () => {
+    // Uncapped, this spawns one OS thread per item and blows the test timeout.
+    const big = Array.from({ length: 200_000 }, (_, i) => `drivers/net/eth${i}/main.c`);
+    const m = new NucleoMatcher(big, { matchPaths: true });
+    const sync = m.matchIndexed("net main", { maxResults: 50 });
+    const async = await m.matchIndexedAsync("net main", { maxResults: 50, threads: 1e10 });
+    expect([...async.indices]).toEqual([...sync.indices]);
+    expect([...async.scores]).toEqual([...sync.scores]);
+  });
+});
+
+describe("invalid options", () => {
+  const m = new NucleoMatcher(PATHS, { matchPaths: true });
+  const calls = {
+    matchIndexed: (o: object) => m.matchIndexed("parser", o),
+    matchIndexedAsync: (o: object) => m.matchIndexedAsync("parser", o),
+    matchItems: (o: object) => m.matchItems("parser", o),
+    score: (o: object) => m.score("parser", "src/lib/parser.ts", o),
+  };
+
+  it.each(
+    Object.keys(calls).flatMap((method) =>
+      [
+        [{ maxResults: -1 }, /maxResults.*-1/],
+        [{ maxResults: 1.5 }, /maxResults.*1\.5/],
+        [{ threads: -1 }, /threads.*-1/],
+        [{ threads: 1.5 }, /threads.*1\.5/],
+        [{ kind: "exact" }, /kind.*literal/],
+        [{ literal: false, kind: "exact" }, /kind.*literal/],
+        [{ kind: "bogus" }, /kind.*literal/],
+      ].map(([options, message]) => [method, JSON.stringify(options), options, message] as const),
+    ),
+  )("%s rejects %s and leaves the matcher usable", async (method, _, options, message) => {
+    const call = calls[method as keyof typeof calls];
+    const before = await call({ maxResults: 3 });
+
+    await expect(async () => call(options as object)).rejects.toThrow(message as RegExp);
+
+    expect(await call({ maxResults: 3 })).toEqual(before);
+  });
 });
 
 describe("matchItems", () => {
@@ -137,6 +227,36 @@ describe("matchItems", () => {
       expect(r.indices).toEqual([...new Set(r.indices)].sort((a, b) => a - b));
       expect(Math.max(...r.indices)).toBeLessThan(r.item.length);
     }
+  });
+
+  describe("highlight indices are UTF-16 positions", () => {
+    const indicesOf = (item: string, needle: string) => {
+      const m2 = new NucleoMatcher([item]);
+      const pattern = m2.matchItems(needle);
+      const literal = m2.matchItems(needle, { literal: true });
+      expect(literal[0].indices).toEqual(pattern[0].indices);
+      return pattern[0].indices;
+    };
+
+    it("emoji (surrogate pair)", () => {
+      const indices = indicesOf("😀abc", "abc");
+      expect(indices).toEqual([2, 3, 4]);
+      expect("😀abc".slice(indices[0])).toBe("abc");
+    });
+
+    it("combining accent", () => {
+      expect(indicesOf("e\u0301x", "x")).toEqual([2]);
+    });
+
+    it("CRLF", () => {
+      expect(indicesOf("a\r\nb", "b")).toEqual(["a\r\nb".indexOf("b")]);
+      // Non-ASCII, so `\r\n` is one grapheme of two UTF-16 units.
+      expect(indicesOf("😀\r\nb", "b")).toEqual([4]);
+    });
+
+    it("ASCII items are unchanged", () => {
+      expect(indicesOf("xabc", "abc")).toEqual([1, 2, 3]);
+    });
   });
 
   it("agrees with matchIndexed on items and scores", () => {

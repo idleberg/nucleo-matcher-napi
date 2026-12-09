@@ -2,8 +2,9 @@
 //!
 //! Two execution models:
 //!   * sync (`matchIndexed`, `matchItems`, ...) — runs on the JS thread
-//!   * async (`matchIndexedAsync`) — shards the haystack across OS threads on
-//!     libuv's pool, so the event loop is never blocked
+//!   * async (`matchIndexedAsync`) — takes one libuv pool slot per query and
+//!     shards the haystack across its own threads, started for that query, so the
+//!     event loop is never blocked
 //!
 //! The haystack is interned as `Utf32String` once, in `setItems`/the constructor.
 //! Nothing but the pattern crosses the boundary per query, and results come back
@@ -17,13 +18,14 @@ use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization, Patte
 use nucleo_matcher::{Config, Matcher, Utf32String};
 use std::sync::Arc;
 use std::thread;
+use unicode_segmentation::UnicodeSegmentation;
 
 // ---------------------------------------------------------------------------
 // options
 // ---------------------------------------------------------------------------
 
 #[napi(object)]
-#[derive(Clone)]
+#[derive(Default)]
 pub struct MatcherOptions {
 	/// Treat `/` and `\` as word boundaries. Equivalent to zadeh's
 	/// `usePathScoring`. Default: false.
@@ -38,19 +40,20 @@ pub struct MatcherOptions {
 }
 
 #[napi(object)]
-#[derive(Clone)]
 pub struct MatchOptions {
 	/// Cap the result set to the top N by score. Uses `select_nth_unstable`,
-	/// so the tail is never sorted and never marshalled.
-	pub max_results: Option<u32>,
-	/// Threads to shard the haystack across. Async methods only. Defaults to
-	/// `availableParallelism()`. Ignored (and meaningless) for sync methods.
-	pub threads: Option<u32>,
+	/// so the tail is never sorted and never marshalled. Must be a
+	/// non-negative integer.
+	pub max_results: Option<f64>,
+	/// Threads to shard the haystack across. Async methods only. Defaults to,
+	/// and is capped at, `availableParallelism()`. Must be a non-negative
+	/// integer. Ignored (and meaningless) for sync methods.
+	pub threads: Option<f64>,
 	/// Treat the query as one literal needle: no `^`/`$`/`'`/`!` syntax, and
 	/// whitespace is part of the needle rather than an atom separator.
 	/// Default: false.
 	pub literal: Option<bool>,
-	/// Only meaningful with `literal: true`.
+	/// Requires `literal: true`; passing it without throws.
 	/// `"fuzzy"` | `"substring"` | `"prefix"` | `"postfix"` | `"exact"`.
 	/// Default: `"fuzzy"`.
 	pub kind: Option<String>,
@@ -62,19 +65,51 @@ pub struct IndexedMatchResult {
 	pub scores: Uint32Array,
 }
 
+impl From<Hits> for IndexedMatchResult {
+	fn from(hits: Hits) -> Self {
+		IndexedMatchResult {
+			indices: Uint32Array::new(hits.iter().map(|h| h.0).collect()),
+			scores: Uint32Array::new(hits.iter().map(|h| h.1).collect()),
+		}
+	}
+}
+
 #[napi(object)]
 pub struct MatchedItem {
 	pub item: String,
 	pub score: u32,
-	/// Character offsets into `item`, ascending, deduplicated. For highlighting.
+	/// Matched character offsets into `item`, ascending, deduplicated. For
+	/// highlighting. Indices are UTF-16 positions, so they work directly with JS
+	/// string methods such as `item[i]` and `item.slice(i)`.
 	pub indices: Vec<u32>,
+}
+
+/// nucleo indexes an item by grapheme (`chars::graphemes`); JS indexes strings by
+/// UTF-16 unit. ASCII items without `\r\n` are stored byte for byte, so they pass
+/// through (mirrors nucleo's private `has_ascii_graphemes`).
+/// Relies on nucleo's default `unicode-segmentation` feature: without it nucleo
+/// indexes by `char` and these offsets are wrong.
+fn to_utf16_indices(item: &str, mut idxs: Vec<u32>) -> Vec<u32> {
+	if !item.is_ascii() || item.contains("\r\n") {
+		let starts: Vec<u32> = item
+			.graphemes(true)
+			.scan(0, |pos, g| {
+				let start = *pos;
+				*pos += g.encode_utf16().count() as u32;
+				Some(start)
+			})
+			.collect();
+		for i in &mut idxs {
+			*i = starts[*i as usize];
+		}
+	}
+	idxs
 }
 
 // ---------------------------------------------------------------------------
 // config plumbing
 // ---------------------------------------------------------------------------
 
-#[derive(Clone)]
 struct Settings {
 	case_matching: CaseMatching,
 	normalization: Normalization,
@@ -110,12 +145,7 @@ fn parse_norm(s: Option<&str>) -> Result<Normalization> {
 
 impl Settings {
 	fn from_options(o: Option<MatcherOptions>) -> Result<Self> {
-		let o = o.unwrap_or(MatcherOptions {
-			match_paths: None,
-			prefer_prefix: None,
-			case_matching: None,
-			normalization: None,
-		});
+		let o = o.unwrap_or_default();
 		let mut config = Config::DEFAULT;
 		if o.match_paths.unwrap_or(false) {
 			config = config.match_paths();
@@ -127,6 +157,66 @@ impl Settings {
 			config,
 		})
 	}
+
+	fn prepare(&self, query: &str, options: Option<&MatchOptions>) -> Result<Prepared> {
+		Ok(Prepared {
+			needle: self.needle(query, options)?,
+			max_results: count("maxResults", options.and_then(|o| o.max_results))?,
+			threads: count("threads", options.and_then(|o| o.threads))?,
+		})
+	}
+
+	fn needle(&self, query: &str, options: Option<&MatchOptions>) -> Result<Needle> {
+		let kind = options.and_then(|o| o.kind.as_deref());
+		Ok(if options.and_then(|o| o.literal).unwrap_or(false) {
+			let kind = parse_kind(kind)?;
+			// escape_whitespace = false: `\ ` stays a backslash and a space.
+			Needle::Lit(Atom::new(
+				query,
+				self.case_matching,
+				self.normalization,
+				kind,
+				false,
+			))
+		} else if let Some(kind) = kind {
+			return Err(Error::new(
+				Status::InvalidArg,
+				format!("kind requires literal: true, got kind {kind:?} without it"),
+			));
+		} else {
+			Needle::Pat(Pattern::parse(
+				query,
+				self.case_matching,
+				self.normalization,
+			))
+		})
+	}
+}
+
+/// Validate a numeric option. Typed as `u32`, napi would wrap `-1` to
+/// 4294967295 and truncate `1.5` to 1 without a word. Values past `u32::MAX`
+/// saturate (`as` casts do), which is what a cap means anyway.
+fn count(field: &str, value: Option<f64>) -> Result<Option<u32>> {
+	value
+		.map(|n| {
+			// NaN and ±Infinity fail here too: their `fract()` is NaN.
+			if n >= 0.0 && n.fract() == 0.0 {
+				Ok(n as u32)
+			} else {
+				Err(Error::new(
+					Status::InvalidArg,
+					format!("{field} must be a non-negative integer, got {n}"),
+				))
+			}
+		})
+		.transpose()
+}
+
+/// A query ready to run: the needle plus the validated numeric options.
+struct Prepared {
+	needle: Needle,
+	max_results: Option<u32>,
+	threads: Option<u32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -137,8 +227,7 @@ type Hits = Vec<(u32, u32)>;
 
 /// A parsed query. `Pattern` honours fzf syntax (`^`, `$`, `'`, `!`, whitespace
 /// as an atom separator). `Atom` is a single literal needle — the whole query,
-/// spaces and metacharacters included. zadeh has no query syntax, so the compat
-/// layer uses `Atom`.
+/// spaces and metacharacters included.
 ///
 /// Note that string-escaping is *not* a substitute for this: nucleo only treats
 /// `^ $ ' !` as special at atom boundaries, so `a\^b` matches a literal
@@ -156,14 +245,16 @@ impl Needle {
 		}
 	}
 
-	fn indices(&self, haystack: nucleo_matcher::Utf32Str<'_>, m: &mut Matcher, out: &mut Vec<u32>) {
+	/// Appends matched char offsets to `out`; returns the score like `score`.
+	fn indices(
+		&self,
+		haystack: nucleo_matcher::Utf32Str<'_>,
+		m: &mut Matcher,
+		out: &mut Vec<u32>,
+	) -> Option<u32> {
 		match self {
-			Needle::Pat(p) => {
-				p.indices(haystack, m, out);
-			}
-			Needle::Lit(a) => {
-				a.indices(haystack, m, out);
-			}
+			Needle::Pat(p) => p.indices(haystack, m, out),
+			Needle::Lit(a) => a.indices(haystack, m, out).map(u32::from),
 		}
 	}
 }
@@ -182,33 +273,6 @@ fn parse_kind(s: Option<&str>) -> Result<AtomKind> {
       ))
     }
   })
-}
-
-impl Settings {
-	fn pattern(&self, query: &str) -> Needle {
-		Needle::Pat(Pattern::parse(
-			query,
-			self.case_matching,
-			self.normalization,
-		))
-	}
-	fn literal(&self, query: &str, kind: AtomKind) -> Needle {
-		// escape_whitespace = true: the query is one atom, spaces and all.
-		Needle::Lit(Atom::new(
-			query,
-			self.case_matching,
-			self.normalization,
-			kind,
-			true,
-		))
-	}
-	fn needle(&self, query: &str, options: Option<&MatchOptions>) -> Result<Needle> {
-		if options.and_then(|o| o.literal).unwrap_or(false) {
-			Ok(self.literal(query, parse_kind(options.and_then(|o| o.kind.as_deref()))?))
-		} else {
-			Ok(self.pattern(query))
-		}
-	}
 }
 
 /// Descending score, ties broken by ascending haystack index.
@@ -246,16 +310,25 @@ fn score_range(items: &[Utf32String], needle: &Needle, matcher: &mut Matcher, ba
 		.collect()
 }
 
-fn score_parallel(
-	items: &Arc<Vec<Utf32String>>,
+/// Score the haystack and cap at `max_results`, for every multi-result match
+/// method (sync via `ranked`, async via `MatchTask`). `threads > 1` shards
+/// large haystacks across OS threads.
+fn rank(
+	items: &[Utf32String],
 	needle: &Needle,
-	cfg: &Config,
+	matcher: &mut Matcher,
 	threads: usize,
+	max_results: Option<u32>,
 ) -> Hits {
-	if threads <= 1 || items.len() < 4096 {
-		let mut m = Matcher::new(cfg.clone());
-		return score_range(items, needle, &mut m, 0);
-	}
+	let hits = if threads <= 1 || items.len() < 4096 {
+		score_range(items, needle, matcher, 0)
+	} else {
+		score_sharded(items, needle, &matcher.config, threads)
+	};
+	truncate_and_sort(hits, max_results)
+}
+
+fn score_sharded(items: &[Utf32String], needle: &Needle, cfg: &Config, threads: usize) -> Hits {
 	let chunk = items.len().div_ceil(threads);
 	thread::scope(|s| {
 		let handles: Vec<_> = items
@@ -294,15 +367,18 @@ impl Task for MatchTask {
 	type JsValue = IndexedMatchResult;
 
 	fn compute(&mut self) -> Result<Self::Output> {
-		let hits = score_parallel(&self.items, &self.needle, &self.config, self.threads);
-		Ok(truncate_and_sort(hits, self.max_results))
+		let mut m = Matcher::new(self.config.clone());
+		Ok(rank(
+			&self.items,
+			&self.needle,
+			&mut m,
+			self.threads,
+			self.max_results,
+		))
 	}
 
 	fn resolve(&mut self, _env: Env, hits: Self::Output) -> Result<Self::JsValue> {
-		Ok(IndexedMatchResult {
-			indices: Uint32Array::new(hits.iter().map(|h| h.0).collect()),
-			scores: Uint32Array::new(hits.iter().map(|h| h.1).collect()),
-		})
+		Ok(hits.into())
 	}
 }
 
@@ -317,6 +393,15 @@ pub struct NucleoMatcher {
 	matcher: Matcher,
 	settings: Settings,
 	default_threads: usize,
+}
+
+impl NucleoMatcher {
+	/// Sync path: build the needle, then rank on the JS thread with the reused matcher.
+	fn ranked(&mut self, query: &str, options: Option<&MatchOptions>) -> Result<(Needle, Hits)> {
+		let q = self.settings.prepare(query, options)?;
+		let hits = rank(&self.items, &q.needle, &mut self.matcher, 1, q.max_results);
+		Ok((q.needle, hits))
+	}
 }
 
 #[napi]
@@ -361,39 +446,37 @@ impl NucleoMatcher {
 		query: String,
 		options: Option<MatchOptions>,
 	) -> Result<IndexedMatchResult> {
-		let needle = self.settings.needle(&query, options.as_ref())?;
-		let max = options.and_then(|o| o.max_results);
-		let hits = score_range(&self.items, &needle, &mut self.matcher, 0);
-		let hits = truncate_and_sort(hits, max);
-		Ok(IndexedMatchResult {
-			indices: Uint32Array::new(hits.iter().map(|h| h.0).collect()),
-			scores: Uint32Array::new(hits.iter().map(|h| h.1).collect()),
-		})
+		Ok(self.ranked(&query, options.as_ref())?.1.into())
 	}
 
-	/// Asynchronous match, sharded across OS threads on libuv's pool. The JS
-	/// thread is free for the duration.
+	/// Asynchronous match. Takes one slot in libuv's pool and shards the
+	/// haystack across its own threads, started for this query. The JS thread
+	/// is free for the duration.
 	///
-	/// Note: libuv's pool defaults to 4 threads. Raise `UV_THREADPOOL_SIZE`
-	/// before requiring this module if you set `threads` above 4.
+	/// libuv's pool defaults to 4 threads, which limits only how many async
+	/// queries run at once. Raise `UV_THREADPOOL_SIZE` before requiring this
+	/// module only if you run more than 4 concurrently.
+	///
+	/// Indices refer to the haystack as it was at call time. If `setItems` runs
+	/// before the promise resolves, `itemAt` reads the new list: drop the result.
 	#[napi(ts_return_type = "Promise<IndexedMatchResult>")]
 	pub fn match_indexed_async(
 		&self,
 		query: String,
 		options: Option<MatchOptions>,
 	) -> Result<AsyncTask<MatchTask>> {
-		let needle = self.settings.needle(&query, options.as_ref())?;
-		let threads = options
-			.as_ref()
-			.and_then(|o| o.threads)
-			.map(|t| t as usize)
-			.unwrap_or(self.default_threads)
-			.max(1);
+		let q = self.settings.prepare(&query, options.as_ref())?;
+		// More threads than cores only adds spawn cost, and each one is a chance
+		// for the OS to refuse and abort the process (`panic = "abort"`).
+		let threads = q
+			.threads
+			.map_or(self.default_threads, |t| t as usize)
+			.clamp(1, self.default_threads);
 		Ok(AsyncTask::new(MatchTask {
 			items: Arc::clone(&self.items),
-			needle,
+			needle: q.needle,
 			config: self.settings.config.clone(),
-			max_results: options.and_then(|o| o.max_results),
+			max_results: q.max_results,
 			threads,
 		}))
 	}
@@ -407,27 +490,23 @@ impl NucleoMatcher {
 		query: String,
 		options: Option<MatchOptions>,
 	) -> Result<Vec<MatchedItem>> {
-		let needle = self.settings.needle(&query, options.as_ref())?;
-		let max = options.and_then(|o| o.max_results);
-		let hits = score_range(&self.items, &needle, &mut self.matcher, 0);
-		let hits = truncate_and_sort(hits, max);
-
-		let mut buf: Vec<u32> = Vec::new();
+		let (needle, hits) = self.ranked(&query, options.as_ref())?;
 		Ok(hits
 			.into_iter()
 			.map(|(i, score)| {
-				buf.clear();
+				let mut indices = Vec::new();
 				needle.indices(
 					self.items[i as usize].slice(..),
 					&mut self.matcher,
-					&mut buf,
+					&mut indices,
 				);
-				buf.sort_unstable();
-				buf.dedup();
+				indices.sort_unstable();
+				indices.dedup();
+				let item = &self.raw[i as usize];
 				MatchedItem {
-					item: self.raw[i as usize].clone(),
+					indices: to_utf16_indices(item, indices),
+					item: item.clone(),
 					score,
-					indices: buf.clone(),
 				}
 			})
 			.collect())
@@ -446,7 +525,7 @@ impl NucleoMatcher {
 		haystack: String,
 		options: Option<MatchOptions>,
 	) -> Result<Option<u32>> {
-		let needle = self.settings.needle(&query, options.as_ref())?;
+		let needle = self.settings.prepare(&query, options.as_ref())?.needle;
 		let hs: Utf32String = haystack.as_str().into();
 		Ok(needle.score(hs.slice(..), &mut self.matcher))
 	}

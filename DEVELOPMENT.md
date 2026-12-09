@@ -9,10 +9,10 @@ pnpm test       # vitest
 pnpm bench      # clones a pinned kernel tree on first run, then benchmarks
 ```
 
-`rust-toolchain.toml` pins **1.90.0**, matching the toolchain the published
-`nucleo-matcher-wasm` artifact was built with, so the wasm/native comparison in the
-benchmarks is apples to apples. Older toolchains will fail on `unicode-segmentation`, which
-requires 1.85+.
+`mise.toml` pins Rust **1.99.1**, the same version `nucleo-matcher-wasm` pins in its own
+`mise.toml`, so the wasm/native comparison in the benchmarks is apples to apples. Build with
+mise active; plain `cargo` uses your default toolchain. Bump both repos together. Older
+toolchains will fail on `unicode-segmentation`, which requires 1.85+.
 
 Commit `Cargo.lock`. This crate produces binaries across seven triples; the CI matrix must
 resolve identical dependencies on all of them.
@@ -43,6 +43,14 @@ Reproduce with `pnpm bench`. Caveats:
   architecture via `sysctl` and selects the right Node binary per library (arm64 for
   nucleo-matcher-napi, x64 via fnm for zadeh). This works regardless of whether the
   orchestrator itself is launched from an arm64 or x64 shell.
+
+**Ranking vs zadeh.** Measured with `matchPaths: true, literal: true` on the `pnpm bench`
+corpus, for the query `nfnetlink` (not under test): nucleo and zadeh return the same match
+set but rank it differently. nucleo's top three are all files containing `nfnetlink`;
+zadeh's top three contain none, because scattered subsequences collect enough path and
+acronym bonuses to outscore the literal match. At least 45 of the top 50 overlap (compare
+against the first 50 of zadeh's uncapped ranking: its own `maxResults: 50` returns a
+different set). Expect result order to change when migrating from zadeh.
 
 Benchmark dependencies (zadeh, nucleo-matcher-wasm) live in the `benchmark/` workspace so
 they never leak into the published package.

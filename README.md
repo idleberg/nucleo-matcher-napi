@@ -41,6 +41,8 @@ matcher.matchItems("parser");
 // [{ item: "src/lib/parser.ts", score: 159, indices: [8, 9, 10, 11, 12, 13] }, ...]
 ```
 
+Indices are UTF-16 positions, so they work directly with JS string methods such as `item[i]` and `item.slice(i)`.
+
 ### Query syntax
 
 By default the query is parsed with nucleo's fzf-like syntax:
@@ -53,8 +55,9 @@ By default the query is parsed with nucleo's fzf-like syntax:
 | `'exact`  | contiguous substring       |
 | `!test`   | must _not_ match           |
 
-Pass `{ literal: true }` to disable all of it and treat the query as one needle — spaces,
-carets, and bangs included. Combine with `{ kind: "prefix" | "substring" | "exact" | "postfix" }`
+Pass `{ literal: true }` to disable all of it and treat the query as one needle. Spaces are
+part of the needle and `\` is not an escape character, so `"foo bar"` is not split into two
+words. Combine with `{ kind: "prefix" | "substring" | "exact" | "postfix" }`
 for a non-fuzzy literal match.
 
 > [!NOTE]
@@ -63,12 +66,17 @@ for a non-fuzzy literal match.
 
 ### Async and threads
 
-`matchIndexedAsync` runs on libuv's threadpool and shards the haystack across
-`availableParallelism()` threads by default. Two caveats:
+Each `matchIndexedAsync` call takes one slot in libuv's threadpool. From there it shards the
+haystack across its own threads, started for that query: `availableParallelism()` of them by
+default, never more. Three caveats:
 
-- libuv's pool is **4 threads** by default. Set `UV_THREADPOOL_SIZE` before requiring the
-  module if you pass `threads` above 4.
+- libuv's pool is **4 threads** by default, so it only limits how many async queries run at
+  once. Set `UV_THREADPOOL_SIZE` before requiring the module only if you run more than 4
+  at the same time. The `threads` option does not need it.
 - Below 4,096 items the parallel path is skipped; dispatch costs more than it saves.
+- A query sees the haystack as it was when you called it. If you call `setItems` before the
+  promise resolves, the returned indices refer to the old list, while `itemAt` reads the new
+  one. Drop results that resolve after a `setItems`.
 
 Sync and async return byte-identical results for every thread count. That is asserted in
 the test suite, not assumed.

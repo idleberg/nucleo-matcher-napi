@@ -1,18 +1,18 @@
 [tools]
 node = "24"
-rust = "latest"
+rust = { version = "1.99.1", components = "rustfmt,clippy" }
 lefthook = { version = "latest", postinstall = "lefthook install" }
 
 [tasks.build]
 description = "Build native module"
-run = "napi build --platform --release"
+run = "pnpm build"
 
 [tasks."build:debug"]
 description = "Build native module (debug)"
-run = "napi build --platform"
+run = "pnpm build:debug"
 
 [tasks.checks]
-description = "Run all checks (formatting, linting)"
+description = "Run all checks (formatting, linting, tests)"
 depends = ["format:check", "lint:check", "test"]
 
 [tasks.fix]
@@ -36,5 +36,5 @@ description = "Check Rust code formatting"
 run = "cargo fmt --check"
 
 [tasks.test]
-description = "Run all tests"
-run = "cargo test"
+description = "Run the vitest suite"
+run = "pnpm test"
