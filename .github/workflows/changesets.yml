@@ -105,9 +105,12 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with: { path: artifacts }
 
+      # napi writes the same index.js/index.d.ts on every target; they are gitignored, so take them from one build
+      - run: cp artifacts/bindings-x86_64-unknown-linux-gnu/index.{js,d.ts} .
+
       - run: pnpm artifacts
 
-      # index.js loads the linux-x64-gnu binary that pnpm artifacts just put in packages/, so this tests what ships
+      # index.js loads the root linux-x64-gnu .node that pnpm artifacts just wrote (same bytes as packages/), so this tests what ships
       - run: pnpm test
 
       - run: pnpm prepublishOnly
