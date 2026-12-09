@@ -5,11 +5,11 @@ lefthook = { version = "latest", postinstall = "lefthook install" }
 
 [tasks.build]
 description = "Build native module"
-run = "napi build --platform --release"
+run = "pnpm build"
 
 [tasks."build:debug"]
 description = "Build native module (debug)"
-run = "napi build --platform"
+run = "pnpm build:debug"
 
 [tasks.checks]
 description = "Run all checks (formatting, linting, tests)"
